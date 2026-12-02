@@ -6,5 +6,5 @@
 class ApiConfig {
   const ApiConfig._();
 
-  static const String baseUrl = 'http://localhost:8080/api';
+  static const String baseUrl = 'https://library-management-backend-co1l.onrender.com/api';
 }
