@@ -1,0 +1,627 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:library_management_system/core/constants/app_colors.dart';
+
+import '../../domain/entities/reservation_record.dart';
+import '../../../library/presentation/providers/library_service.dart';
+import '../../../../core/di/injector.dart';
+import '../../domain/usecases/get_reservations.dart';
+import '../../domain/usecases/cancel_reservation.dart';
+
+class ReaderReservationsScreen extends StatefulWidget {
+  final String studentId;
+
+  const ReaderReservationsScreen({
+    super.key,
+    required this.studentId,
+  });
+
+  @override
+  State<ReaderReservationsScreen> createState() =>
+      _ReaderReservationsScreenState();
+}
+
+class _ReaderReservationsScreenState extends State<ReaderReservationsScreen> {
+  final GetReservations _getReservationsUseCase = injector.getReservations;
+
+  final CancelReservation _cancelReservationUseCase =
+      injector.cancelReservation;
+
+  List<ReservationRecord> _reservations = [];
+
+  bool _isLoading = true;
+  String? _errorMessage;
+  String? _cancellingReservationId;
+String _formatEstimatedAvailability(String? value) {
+  if (value == null) {
+    return 'Not yet estimated';
+  }
+
+  final date = DateTime.tryParse(value)?.toLocal();
+
+  if (date == null) {
+    return value;
+  }
+
+  return '${date.year}-${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
+}
+  @override
+  void initState() {
+    super.initState();
+    _loadReservations();
+  }
+
+  // ---------------------------------------------------------
+  // CONVERT BACKEND STATUS INTO DISPLAY STATUS
+  // ---------------------------------------------------------
+
+  String _displayStatus(String status) {
+    switch (status.toUpperCase()) {
+      case 'WAITING':
+        return 'In Queue';
+
+      case 'READY_FOR_PICKUP':
+        return 'Ready for Pickup';
+
+      case 'FULFILLED':
+case 'COMPLETED':
+  return 'Collected';
+
+      case 'CANCELLED':
+        return 'Cancelled';
+
+      case 'EXPIRED':
+        return 'Expired';
+
+      default:
+        return status;
+    }
+  }
+
+  String _formatPickupDeadline(String? value) {
+    if (value == null) return 'Not assigned';
+    final deadline = DateTime.tryParse(value)?.toLocal();
+    if (deadline == null) return value;
+    return '${deadline.year}-${deadline.month.toString().padLeft(2, '0')}-'
+        '${deadline.day.toString().padLeft(2, '0')} at '
+        '${deadline.hour.toString().padLeft(2, '0')}:'
+        '${deadline.minute.toString().padLeft(2, '0')}';
+  }
+
+  String _pickupTimeRemainingText(ReservationRecord reservation) {
+  final holdUntil = reservation.holdUntil == null
+      ? null
+      : DateTime.tryParse(reservation.holdUntil!)?.toLocal();
+
+  if (holdUntil == null) {
+    return 'Waiting for a copy to become available';
+  }
+
+  final remaining = holdUntil.difference(DateTime.now());
+
+  if (remaining.isNegative || remaining.inSeconds == 0) {
+    return 'Pickup deadline has passed';
+  }
+
+  if (remaining.inDays > 0) {
+    return 'Time remaining: ${remaining.inDays} day(s)';
+  }
+
+  if (remaining.inHours > 0) {
+    return 'Time remaining: ${remaining.inHours} hour(s)';
+  }
+
+  return 'Time remaining: ${remaining.inMinutes} minute(s)';
+}
+  // ---------------------------------------------------------
+  // CHECK WHETHER RESERVATION CAN BE CANCELLED
+  // ---------------------------------------------------------
+
+  bool _canCancel(String status) {
+    final normalizedStatus = status.toUpperCase();
+
+    return normalizedStatus == 'WAITING' ||
+        normalizedStatus == 'READY_FOR_PICKUP';
+  }
+
+  // ---------------------------------------------------------
+  // LOAD RESERVATIONS FROM SPRING BOOT
+  // ---------------------------------------------------------
+
+  Future<void> _loadReservations() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final reservations = await _getReservationsUseCase(widget.studentId);
+
+      if (!mounted) return;
+
+      setState(() {
+        _reservations = reservations;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _errorMessage = e.toString();
+        _isLoading = false;
+      });
+    }
+  }
+
+  // ---------------------------------------------------------
+  // CANCEL RESERVATION
+  // ---------------------------------------------------------
+
+  Future<void> _cancelReservation(ReservationRecord r) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Cancel Reservation?'),
+          content: Text(
+            'Are you sure you want to cancel your reservation '
+            'for "${r.bookTitle}"?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Keep Reservation'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text(
+                'Cancel Hold',
+                style: TextStyle(color: AppColors.error),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true) return;
+
+    setState(() {
+      _cancellingReservationId = r.id;
+    });
+
+    try {
+      await _cancelReservationUseCase(
+        widget.studentId,
+        r.id,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _reservations.removeWhere(
+          (item) => item.id == r.id,
+        );
+        _cancellingReservationId = null;
+      });
+
+      // The held copy is available again, so refresh the book lists.
+      context.read<LibraryService>().loadBooksFromApi();
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Reservation for "${r.bookTitle}" cancelled successfully.',
+          ),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _cancellingReservationId = null;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not cancel reservation: $e'),
+          backgroundColor: AppColors.red,
+        ),
+      );
+    }
+  }
+
+  // ---------------------------------------------------------
+  // MAIN BUILD
+  // ---------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.accentSurface,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(
+                  Icons.calendar_month_outlined,
+                  color: AppColors.primaryAccent,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 14),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Book Reservations',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        color: AppColors.textStrong,
+                      ),
+                    ),
+                    Text(
+                      'Manage active book holds, queue rankings, and pickup notifications',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: _isLoading ? null : _loadReservations,
+                tooltip: 'Refresh reservations',
+                icon: const Icon(
+                  Icons.refresh,
+                  color: AppColors.primaryAccent,
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 24),
+
+          // Loading state
+          if (_isLoading)
+            const Center(
+              child: Padding(
+                padding: EdgeInsets.all(40),
+                child: CircularProgressIndicator(
+                  color: AppColors.primaryAccent,
+                ),
+              ),
+            )
+
+          // Error state
+          else if (_errorMessage != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(28),
+              decoration: BoxDecoration(
+                color: AppColors.containerSurface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: AppColors.errorBorder,
+                ),
+              ),
+              child: Column(
+                children: [
+                  const Icon(
+                    Icons.error_outline,
+                    size: 40,
+                    color: AppColors.error,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Unable to load reservations',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textStrong,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _errorMessage!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  ElevatedButton.icon(
+                    onPressed: _loadReservations,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Try Again'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primaryAccent,
+                      foregroundColor: AppColors.white,
+                    ),
+                  ),
+                ],
+              ),
+            )
+
+          // Empty state
+          else if (_reservations.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(36),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: AppColors.containerSurface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: AppColors.divider,
+                ),
+              ),
+              child: const Column(
+                children: [
+                  Icon(
+                    Icons.inbox_outlined,
+                    size: 40,
+                    color: AppColors.textSubtle,
+                  ),
+                  SizedBox(height: 10),
+                  Text(
+                    'No active reservations right now.',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            )
+
+          // Reservation cards
+          else
+            ..._reservations.map(
+              (r) => _buildReservationCard(r),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------
+  // RESERVATION CARD (with hover animation)
+  // ---------------------------------------------------------
+
+  Widget _buildReservationCard(ReservationRecord r) {
+    final isCancelling = _cancellingReservationId == r.id;
+
+    final canCancel = _canCancel(r.status);
+    final displayStatus = _displayStatus(r.status);
+
+    // The bottom spacing is outside the hover widget so the
+    // blue border only wraps the card itself.
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: _HoverLift(
+        radius: 16,
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: AppColors.containerSurface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: AppColors.divider,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.successSurface,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(
+                  Icons.check_circle_outline,
+                  color: AppColors.success,
+                  size: 28,
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          r.bookTitle,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            color: AppColors.textStrong,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.successSurface,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            displayStatus,
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.success,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Author: ${r.author} · Reserved On: ${r.reservedDate}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    if (r.status.toUpperCase() == 'READY_FOR_PICKUP') ...[
+  const SizedBox(height: 6),
+  Text(
+    'Pickup Location: ${r.pickupLocation ?? 'Main Library'}',
+    style: const TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w600,
+      color: AppColors.primaryAccent,
+    ),
+  ),
+  const SizedBox(height: 4),
+  Text(
+    _pickupTimeRemainingText(r),
+    style: const TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w600,
+      color: AppColors.success,
+    ),
+  ),
+] else if (r.status.toUpperCase() == 'WAITING') ...[
+  const SizedBox(height: 6),
+  Text(
+    'Queue Position: ${r.queuePosition}',
+    style: const TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w600,
+      color: AppColors.textMuted,
+    ),
+  ),
+  const SizedBox(height: 4),
+  Text(
+    'Expected availability: '
+    '${_formatEstimatedAvailability(r.estimatedAvailableAt)}',
+    style: const TextStyle(
+      fontSize: 11,
+      color: AppColors.textMuted,
+    ),
+  ),
+] else if (r.status.toUpperCase() == 'EXPIRED')
+  const Text(
+    'Expired: the pickup deadline has passed.',
+    style: TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w600,
+      color: AppColors.error,
+    ),
+  ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              if (canCancel)
+                OutlinedButton(
+                  onPressed: isCancelling ? null : () => _cancelReservation(r),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.error,
+                    side: const BorderSide(
+                      color: AppColors.errorBorder,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: isCancelling
+                      ? const SizedBox(
+                          height: 16,
+                          width: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : const Text('Cancel Hold'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// =============================================================
+// HOVER ANIMATION (lift + shadow + blue border)
+// Used by the reservation cards.
+// =============================================================
+
+class _HoverLift extends StatefulWidget {
+  final Widget child;
+  final double radius;
+
+  const _HoverLift({
+    required this.child,
+    this.radius = 14,
+  });
+
+  @override
+  State<_HoverLift> createState() => _HoverLiftState();
+}
+
+class _HoverLiftState extends State<_HoverLift> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _isHovered = true),
+      onExit: (_) => setState(() => _isHovered = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+        transform: Matrix4.translationValues(
+          0,
+          _isHovered ? -4 : 0,
+          0,
+        ),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(widget.radius),
+          boxShadow: _isHovered
+              ? [
+                  BoxShadow(
+                    color: AppColors.black.withValues(alpha: 0.06),
+                    blurRadius: 14,
+                    offset: const Offset(0, 6),
+                  ),
+                ]
+              : const [],
+        ),
+        foregroundDecoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(widget.radius),
+          border: Border.all(
+            color: _isHovered ? AppColors.white : AppColors.transparent,
+            width: 1.5,
+          ),
+        ),
+        child: widget.child,
+      ),
+    );
+  }
+}
