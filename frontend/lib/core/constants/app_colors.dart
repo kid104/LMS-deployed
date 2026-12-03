@@ -12,7 +12,7 @@ class AppColors {
   // THEME SELECTION
   // ===========================================================================
 
-  static const String selectedTheme = 'midnight';
+  static const String selectedTheme = 'dark';
 
   static const bool isDark = selectedTheme == 'dark';
 
